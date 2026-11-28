@@ -26,7 +26,10 @@ class Config:
     embed_num_gpu: int = int(_env("EMBED_NUM_GPU", "0"))
     # Capítulos
     window_seconds: int = int(_env("WINDOW_SECONDS", "240"))
-    merge_threshold: float = float(_env("MERGE_THRESHOLD", "0.80"))
+    # Mediana da similaridade entre janelas vizinhas ~0.61 (bge-m3 sobre resumos): 0.80 quase nunca funde.
+    merge_threshold: float = float(_env("MERGE_THRESHOLD", "0.60"))
+    # Teto de duração de um capítulo fundido (evita blocos de 30+ min). 0 = sem limite.
+    max_chapter_seconds: int = int(_env("MAX_CHAPTER_SECONDS", "720"))
 
     @property
     def db_path(self) -> Path:

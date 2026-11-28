@@ -35,9 +35,44 @@ def window_text(w: dict) -> str:
     return "\n".join(f"[{fmt_ts(s['start'])}] {s['text']}" for s in w["segs"])
 
 
+SYS_RETITLE = """Você recebe os resumos de trechos consecutivos de um vídeo que tratam de um mesmo tema.
+Responda SOMENTE JSON: {"title": "título curto do tema (máx 8 palavras)",
+"summary": "resumo de 3 a 5 frases cobrindo TODOS os trechos", "keywords": ["3 a 8 termos-chave"]}.
+Mesmo idioma dos trechos. Não invente nada que não esteja nos resumos."""
+
+
 def _cos(a, b) -> float:
     a, b = np.asarray(a), np.asarray(b)
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9))
+
+
+def merge_parts(parts: list[dict], embs: list, threshold: float, max_seconds: int = 0) -> list[list[int]]:
+    """Agrupa janelas VIZINHAS parecidas. Só funde adjacentes: assunto que volta depois vira outro capítulo.
+    Compara com a 1ª janela do grupo (evita deriva em cadeia) e respeita o teto de duração."""
+    groups: list[list[int]] = []
+    for i in range(len(parts)):
+        if groups:
+            g = groups[-1]
+            fits = not max_seconds or parts[i]["end"] - parts[g[0]]["start"] <= max_seconds
+            if fits and _cos(embs[g[0]], embs[i]) >= threshold:
+                g.append(i)
+                continue
+        groups.append([i])
+    return groups
+
+
+def _retitle(group: list[dict], llm) -> dict:
+    listing = "\n".join(f"- [{fmt_ts(p['start'])}] {p['title']}: {p['summary']}" for p in group)
+    try:
+        j = llm.chat_json(SYS_RETITLE, listing)
+        if j.get("title") and j.get("summary"):
+            return {"title": str(j["title"]), "summary": str(j["summary"]),
+                    "keywords": [str(k) for k in (j.get("keywords") or [])][:8]}
+    except Exception:
+        pass
+    # fallback: mantém o título da 1ª janela e concatena resumos/keywords
+    kws = list(dict.fromkeys(k for p in group for k in p["keywords"]))[:8]
+    return {"title": group[0]["title"], "summary": " ".join(p["summary"] for p in group), "keywords": kws}
 
 
 def build_chapters(segments: list[dict], cfg: Config, llm) -> tuple[list[dict], str]:
@@ -56,21 +91,22 @@ def build_chapters(segments: list[dict], cfg: Config, llm) -> tuple[list[dict], 
             "keywords": [str(k) for k in (j.get("keywords") or [])][:8],
         })
     print()
+    return finish_chapters(parts, cfg, llm)
 
-    # Funde janelas vizinhas que falam do mesmo assunto (similaridade de embeddings)
+
+def finish_chapters(parts: list[dict], cfg: Config, llm) -> tuple[list[dict], str]:
+    """Funde janelas, refaz título/resumo dos grupos fundidos e gera o resumo geral."""
     chapters: list[dict] = []
     if parts:
         embs = llm.embed([f"{p['title']}. {p['summary']}" for p in parts])
-        chapters, group_embs = [parts[0]], [embs[0]]
-        for p, e in zip(parts[1:], embs[1:]):
-            if _cos(group_embs[-1], e) >= cfg.merge_threshold:
-                c = chapters[-1]
-                c["end"] = p["end"]
-                c["summary"] += " " + p["summary"]
-                c["keywords"] = list(dict.fromkeys(c["keywords"] + p["keywords"]))[:8]
-            else:
-                chapters.append(p)
-                group_embs.append(e)
+        groups = merge_parts(parts, embs, cfg.merge_threshold, cfg.max_chapter_seconds)
+        for n, g in enumerate(groups, 1):
+            members = [parts[i] for i in g]
+            meta = members[0] if len(g) == 1 else _retitle(members, llm)
+            chapters.append({"start": members[0]["start"], "end": members[-1]["end"],
+                             "title": meta["title"], "summary": meta["summary"], "keywords": meta["keywords"]})
+            print(f"\r  capítulo {n}/{len(groups)}", end="", flush=True)
+        print()
 
     overall = ""
     if chapters:

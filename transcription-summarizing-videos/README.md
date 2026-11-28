@@ -104,11 +104,25 @@ Onde mexer ao migrar: `src/vidsum/db.py` (schema e conexão), `pipeline.py` (ins
 Regra prática: uso pessoal → SQLite basta. Vários usuários consultando → Postgres + API. Muitos vídeos novos
 por dia → fila de workers (o gargalo real é a GPU, não o banco).
 
+## Como os capítulos são formados
+
+1. O vídeo é cortado em janelas de ~4 min e o LLM resume cada uma (título, resumo, palavras-chave).
+2. Janelas **vizinhas** com embeddings parecidos (cosseno ≥ `MERGE_THRESHOLD`) são agrupadas. Só se fundem janelas
+   adjacentes: um assunto que volta mais tarde vira um capítulo separado, o que preserva recorrências.
+3. O grupo respeita `MAX_CHAPTER_SECONDS`, para que uma introdução genérica não vire um bloco de 35 min.
+   Em vídeos que têm trechos longos de verdade, aumente o teto (ou use `0`).
+4. Cada grupo fundido ganha título, resumo e palavras-chave **novos**, gerados a partir dos resumos das janelas.
+
+Calibração (vídeo de 101 min em PT-BR): a similaridade mediana entre janelas vizinhas foi ~0,61, então o
+limiar antigo de 0,80 quase não fundia nada (25 capítulos em 26 janelas). Com 0,60 e teto de 12 min saíram 14 capítulos.
+Se os capítulos ficarem fragmentados em outro tipo de vídeo, abaixe o limiar; se ficarem genéricos, suba.
+
 ## Status e limitações conhecidas
 
 Validado de ponta a ponta com um vídeo de 60 s em PT-BR (transcrição na GPU, capítulo, busca e `ask`).
-**Ainda não medido:** tempo de processamento de vídeos longos, qualidade/tamanho dos capítulos em vídeos de
-20 min ou mais, e comportamento com muitos vídeos. É o próximo passo.
+Vídeo de 101 min (GTX 1660 Ti): **~23 min** no total (≈4,4× o tempo real), pico de ~5,2 GB de VRAM (etapa de
+resumo) e ~6,8 GB de RAM; `search` em ~0,5 s e `ask` em ~27 s.
+**Ainda não medido:** comportamento com muitos vídeos em fila e vídeos de outros estilos.
 
 - O Whisper pode errar siglas e nomes próprios (ex.: "GoF" → "GOP", "Builder" → "Wilder"); os resumos herdam o erro.
   Um `initial_prompt` com vocabulário do domínio ajudaria.
@@ -125,7 +139,8 @@ Validado de ponta a ponta com um vídeo de 60 s em PT-BR (transcrição na GPU, 
 `VIDSUM_WHISPER_MODEL` (`medium` se faltar VRAM), `VIDSUM_LANGUAGE` (`pt` acelera/estabiliza),
 `VIDSUM_BACKEND` (`ollama`|`openai`), `VIDSUM_LLM_URL`, `VIDSUM_LLM_MODEL`, `VIDSUM_EMBED_MODEL`,
 `VIDSUM_EMBED_NUM_GPU`, `VIDSUM_WINDOW_SECONDS` (240),
-`VIDSUM_MERGE_THRESHOLD` (0.80 — menor = capítulos mais longos), `VIDSUM_DATA_DIR`.
+`VIDSUM_MERGE_THRESHOLD` (0.60 — menor = capítulos mais longos),
+`VIDSUM_MAX_CHAPTER_SECONDS` (720 = teto de 12 min por capítulo; `0` desliga), `VIDSUM_DATA_DIR`.
 
 > Se trocar o modelo de embeddings, ajuste `EMBED_DIM` em `src/vidsum/db.py` e rode `process --force`.
 
