@@ -64,6 +64,31 @@ Cada vídeo passa por `new → transcribed → summarized → indexed` (ou `erro
 banco logo após o Whisper, então uma falha no resumo ou nos embeddings **não refaz a transcrição**.
 Se o arquivo mudar (tamanho ou mtime), ele é reprocessado do zero. Um vídeo com erro não derruba a fila.
 
+## Estrutura do código
+
+`vidsum` ("video summarizer") **não é uma biblioteca de terceiros**: é o nome deste projeto. Tem duas faces:
+
+- **Pacote Python** em `src/vidsum/`, instalado no `.venv` pelo `uv sync` (dá para fazer `from vidsum.search import search`,
+  mas ele ainda não foi pensado como lib reutilizável e não está publicado no PyPI).
+- **Comando de terminal**: o `pyproject.toml` declara `vidsum = "vidsum.cli:main"`, e `uv run vidsum ...` executa o `main()` do `cli.py`.
+
+O projeto só liga ferramentas existentes (`faster-whisper`, Ollama, SQLite + `sqlite-vec`); o código próprio é a cola e a
+lógica de organização.
+
+| Arquivo | Papel |
+|---|---|
+| `cli.py` | comandos `process`, `search`, `ask` e `list` |
+| `pipeline.py` | orquestra as etapas por vídeo e controla o estado (`new → transcribed → summarized → indexed`) |
+| `transcribe.py` | ffmpeg + Whisper: áudio vira segmentos com timestamps (fallback para CPU) |
+| `summarize.py` | divide em janelas, resume com o LLM, funde em capítulos e refaz títulos |
+| `ollama.py` | cliente de chat e embeddings (Ollama, ou qualquer API estilo OpenAI como o LM Studio) |
+| `db.py` | esquema e conexão do SQLite (`sqlite-vec` + FTS5) |
+| `search.py` | busca híbrida (vetorial + palavra exata) e o RAG do `ask` |
+| `config.py` | configurações e variáveis de ambiente `VIDSUM_*` |
+
+Cada módulo tem uma responsabilidade só; `transcribe.py`, `summarize.py` e `ollama.py` não conhecem o banco. É por isso que
+dá para trocar uma peça (Postgres no lugar do SQLite, outro backend de LLM) sem reescrever o resto.
+
 ## Como `search` e `ask` funcionam
 
 **`vidsum search "frase"`** — não usa LLM de chat, então é rápido:
